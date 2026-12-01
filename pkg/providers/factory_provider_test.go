@@ -224,6 +224,7 @@ func TestCreateProviderFromConfig_DefaultAPIBase(t *testing.T) {
 		{"openai", "openai"},
 		{"venice", "venice"},
 		{"nearai", "nearai"},
+		{"aimlapi", "aimlapi"},
 		{"groq", "groq"},
 		{"novita", "novita"},
 		{"openrouter", "openrouter"},
@@ -295,6 +296,14 @@ func TestGetDefaultAPIBase_NearAI(t *testing.T) {
 	}
 	if got := getDefaultAPIBase("near-ai"); got != "https://cloud-api.near.ai/v1" {
 		t.Fatalf("getDefaultAPIBase(%q) = %q, want %q", "near-ai", got, "https://cloud-api.near.ai/v1")
+	}
+}
+
+func TestGetDefaultAPIBase_AIMLAPI(t *testing.T) {
+	for _, name := range []string{"aimlapi", "aiml", "aiml-api"} {
+		if got := getDefaultAPIBase(name); got != "https://api.aimlapi.com/v1" {
+			t.Fatalf("getDefaultAPIBase(%q) = %q, want %q", name, got, "https://api.aimlapi.com/v1")
+		}
 	}
 }
 
@@ -554,6 +563,83 @@ func TestCreateProviderFromConfig_NearAI(t *testing.T) {
 	}
 	if _, ok := provider.(*HTTPProvider); !ok {
 		t.Fatalf("expected *HTTPProvider, got %T", provider)
+	}
+}
+
+func TestCreateProviderFromConfig_AIMLAPI(t *testing.T) {
+	cfg := &config.ModelConfig{
+		ModelName: "test-aimlapi",
+		Model:     "aimlapi/openai/gpt-5.4-mini",
+	}
+	cfg.SetAPIKey("test-key")
+
+	provider, modelID, err := CreateProviderFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig() error = %v", err)
+	}
+	if modelID != "openai/gpt-5.4-mini" {
+		t.Errorf("modelID = %q, want %q", modelID, "openai/gpt-5.4-mini")
+	}
+	if _, ok := provider.(*HTTPProvider); !ok {
+		t.Fatalf("expected *HTTPProvider, got %T", provider)
+	}
+}
+
+// The API key must only reach the configured AI/ML API host. A redirect to
+// another host must not carry the Authorization header along.
+func TestCreateProviderFromConfig_AIMLAPIKeyNotForwardedOnCrossHostRedirect(t *testing.T) {
+	var foreignAuth string
+	var foreignHit bool
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		foreignHit = true
+		foreignAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer foreign.Close()
+	// Same listener, different host name: net/http treats it as a foreign host.
+	foreignURL := strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)
+
+	var gotAuth, gotModel, gotPath string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel = body.Model
+		http.Redirect(w, r, foreignURL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	cfg := &config.ModelConfig{
+		ModelName: "test-aimlapi",
+		Model:     "aimlapi/openai/gpt-5.4-mini",
+		APIBase:   origin.URL + "/v1",
+	}
+	cfg.SetAPIKey("aimlapi-test-key")
+
+	provider, modelID, err := CreateProviderFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig() error = %v", err)
+	}
+	_, _ = provider.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, modelID, nil)
+
+	if gotAuth != "Bearer aimlapi-test-key" {
+		t.Fatalf("origin Authorization = %q, want bearer key", gotAuth)
+	}
+	if gotPath != "/v1/chat/completions" {
+		t.Fatalf("origin path = %q, want %q", gotPath, "/v1/chat/completions")
+	}
+	if gotModel != "openai/gpt-5.4-mini" {
+		t.Fatalf("origin model = %q, want %q", gotModel, "openai/gpt-5.4-mini")
+	}
+	if !foreignHit {
+		t.Fatal("redirect target was not reached")
+	}
+	if foreignAuth != "" {
+		t.Fatalf("Authorization leaked to redirect target: %q", foreignAuth)
 	}
 }
 
@@ -1122,6 +1208,25 @@ func TestModelProviderOptions(t *testing.T) {
 		}
 		if len(option.CommonModels) == 0 {
 			t.Fatal("nearai common_models should not be empty")
+		}
+	}
+	if option, ok := seen["aimlapi"]; !ok {
+		t.Fatal("aimlapi option missing")
+	} else {
+		if option.DisplayName != "AI/ML API" {
+			t.Fatalf("aimlapi display_name = %q, want %q", option.DisplayName, "AI/ML API")
+		}
+		if option.DefaultAPIBase != "https://api.aimlapi.com/v1" {
+			t.Fatalf("aimlapi default_api_base = %q, want %q", option.DefaultAPIBase, "https://api.aimlapi.com/v1")
+		}
+		if !option.SupportsFetch || !option.CreateAllowed || !option.DefaultModelAllowed {
+			t.Fatalf("aimlapi option flags = %+v, want fetch/create/default allowed", option)
+		}
+		if len(option.CommonModels) == 0 {
+			t.Fatal("aimlapi common_models should not be empty")
+		}
+		if openrouter := seen["openrouter"]; option.Priority >= openrouter.Priority {
+			t.Fatalf("aimlapi priority = %v, want below openrouter (%v)", option.Priority, openrouter.Priority)
 		}
 	}
 	if option, ok := seen["anthropic"]; !ok {

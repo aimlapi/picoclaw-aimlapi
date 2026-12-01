@@ -930,6 +930,27 @@ func TestDefaultConfig_AnthropicModelsUseClaudeAPIIDs(t *testing.T) {
 	}
 }
 
+func TestDefaultConfig_AIMLAPITemplate(t *testing.T) {
+	cfg := DefaultConfig()
+
+	for _, model := range cfg.ModelList {
+		if model.Provider != "aimlapi" {
+			continue
+		}
+		if model.APIBase != "https://api.aimlapi.com/v1" {
+			t.Fatalf("AI/ML API template %q api_base = %q", model.ModelName, model.APIBase)
+		}
+		if model.Model == "" || model.APIKey() != "" {
+			t.Fatalf("AI/ML API template %q should have a model and no key", model.ModelName)
+		}
+		if cfg.Agents.Defaults.ModelName == model.ModelName {
+			t.Fatalf("AI/ML API template %q must not be the default model", model.ModelName)
+		}
+		return
+	}
+	t.Fatal("DefaultConfig() missing AI/ML API template")
+}
+
 // TestDefaultConfig_MaxTokens verifies max tokens has default value
 func TestDefaultConfig_MaxTokens(t *testing.T) {
 	cfg := DefaultConfig()

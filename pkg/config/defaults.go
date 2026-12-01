@@ -162,6 +162,14 @@ func DefaultConfig() *Config {
 				APIBase:   "https://openrouter.ai/api/v1",
 			},
 
+			// AI/ML API (OpenAI-compatible gateway) - https://aimlapi.com/app/keys
+			{
+				ModelName: "aimlapi-gpt-5.4-mini",
+				Provider:  "aimlapi",
+				Model:     "openai/gpt-5.4-mini",
+				APIBase:   "https://api.aimlapi.com/v1",
+			},
+
 			// NVIDIA - https://build.nvidia.com/
 			{
 				ModelName: "nemotron-4-340b",

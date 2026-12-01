@@ -3999,6 +3999,108 @@ func TestHandleFetchModels_NearAIUsesPublicModelListEndpoint(t *testing.T) {
 	}
 }
 
+func TestHandleFetchModels_AIMLAPIKeepsOnlyChatCompletionModels(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	var gotPath string
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"object":"list","data":[`+
+			`{"id":"openai/gpt-5.4-mini","type":"openai/chat-completions","info":{"developer":"Open AI"}},`+
+			`{"id":"flux/schnell","type":"openai/image-generations","info":{"developer":"Flux"}},`+
+			`{"id":"google/veo-3","type":"internal/video-generations/submit"},`+
+			`{"id":"","type":"openai/chat-completions"},`+
+			`{"id":"deepseek/deepseek-v4-flash","type":"openai/chat-completions","info":{"developer":"DeepSeek AI"}}]}`)
+	}))
+	defer srv.Close()
+
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/models/fetch", bytes.NewBufferString(fmt.Sprintf(`{
+		"provider":"aimlapi",
+		"api_key":"aimlapi-key",
+		"api_base":"%s/v1"
+	}`, srv.URL)))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if gotPath != "/v1/models" {
+		t.Fatalf("path = %q, want %q", gotPath, "/v1/models")
+	}
+	if gotAuth != "Bearer aimlapi-key" {
+		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer aimlapi-key")
+	}
+
+	var resp struct {
+		Models []upstreamModel `json:"models"`
+		Total  int             `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if resp.Total != 2 || len(resp.Models) != 2 {
+		t.Fatalf("response = %+v, want two chat-completions models", resp)
+	}
+	if resp.Models[0].ID != "openai/gpt-5.4-mini" || resp.Models[0].OwnedBy != "Open AI" {
+		t.Fatalf("models[0] = %+v, want openai/gpt-5.4-mini", resp.Models[0])
+	}
+	if resp.Models[1].ID != "deepseek/deepseek-v4-flash" {
+		t.Fatalf("models[1] = %+v, want deepseek/deepseek-v4-flash", resp.Models[1])
+	}
+}
+
+// The key sent for the AI/ML API model list must not follow a redirect to a
+// different host.
+func TestFetchUpstreamModels_AIMLAPIKeyNotForwardedOnCrossHostRedirect(t *testing.T) {
+	var foreignHit bool
+	var foreignAuth string
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		foreignHit = true
+		foreignAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[`+
+			`{"id":"openai/gpt-5.4-mini","type":"openai/chat-completions"},`+
+			`{"id":"flux/schnell","type":"openai/image-generations"}]}`)
+	}))
+	defer foreign.Close()
+	// Same listener, different host name: net/http treats it as a foreign host.
+	foreignURL := strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)
+
+	var originAuth string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originAuth = r.Header.Get("Authorization")
+		http.Redirect(w, r, foreignURL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	models, err := fetchUpstreamModels(t.Context(), "aimlapi", origin.URL+"/v1", "aimlapi-key")
+	if err != nil {
+		t.Fatalf("fetchUpstreamModels() error = %v", err)
+	}
+	if originAuth != "Bearer aimlapi-key" {
+		t.Fatalf("origin Authorization = %q, want bearer key", originAuth)
+	}
+	if !foreignHit {
+		t.Fatal("redirect target was not reached")
+	}
+	if foreignAuth != "" {
+		t.Fatalf("Authorization leaked to redirect target: %q", foreignAuth)
+	}
+	if len(models) != 1 || models[0].ID != "openai/gpt-5.4-mini" {
+		t.Fatalf("models = %+v, want only the chat-completions model", models)
+	}
+}
+
 func TestHandleFetchModels_ModelIndexUsesStoredKey(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

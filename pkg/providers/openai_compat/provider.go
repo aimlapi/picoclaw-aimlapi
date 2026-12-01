@@ -53,6 +53,7 @@ const (
 
 var stripModelPrefixProviders = map[string]struct{}{
 	"litellm":     {},
+	"aimlapi":     {},
 	"nearai":      {},
 	"venice":      {},
 	"moonshot":    {},

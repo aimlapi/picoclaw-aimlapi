@@ -1262,6 +1262,9 @@ func fetchUpstreamModels(ctx context.Context, provider, apiBase, apiKey string) 
 	case "nearai":
 		fetchURL = apiBase + "/model/list"
 		return fetchNearAIModels(ctx, fetchURL, apiKey)
+	case "aimlapi":
+		fetchURL = apiBase + "/models"
+		return fetchAIMLAPIModels(ctx, fetchURL, apiKey)
 	default:
 		// OpenAI-compatible: /v1/models
 		fetchURL = apiBase + "/models"
@@ -1312,6 +1315,54 @@ func fetchNearAIModels(ctx context.Context, fetchURL, apiKey string) ([]upstream
 			ownedBy = strings.TrimSpace(m.Metadata.OwnedBy)
 		}
 		models = append(models, upstreamModel{ID: id, OwnedBy: ownedBy})
+	}
+	return models, nil
+}
+
+// aimlapiChatModelType is the catalog type of AI/ML API models served via
+// /chat/completions. The catalog also lists image, video, speech and other
+// models that the OpenAI-compatible chat provider cannot drive.
+const aimlapiChatModelType = "openai/chat-completions"
+
+func fetchAIMLAPIModels(ctx context.Context, fetchURL, apiKey string) ([]upstreamModel, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("aimlapi returned status %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Info struct {
+				Developer string `json:"developer"`
+			} `json:"info"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, err
+	}
+
+	models := make([]upstreamModel, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || m.Type != aimlapiChatModelType {
+			continue
+		}
+		models = append(models, upstreamModel{ID: id, OwnedBy: strings.TrimSpace(m.Info.Developer)})
 	}
 	return models, nil
 }

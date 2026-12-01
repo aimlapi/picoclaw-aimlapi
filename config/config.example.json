@@ -73,6 +73,11 @@
       "api_keys": ["your-nearai-api-key"]
     },
     {
+      "model_name": "aimlapi-gpt-5.4-mini",
+      "model": "aimlapi/openai/gpt-5.4-mini",
+      "api_keys": ["your-aimlapi-key"]
+    },
+    {
       "model_name": "lmstudio-local",
       "model": "lmstudio/openai/gpt-oss-20b"
     },
